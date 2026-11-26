@@ -1,6 +1,7 @@
 package dev.vovi53.nowbriefpccfix;
 
 import android.app.ActivityOptions;
+import android.content.Intent;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
@@ -23,56 +24,74 @@ public class MainHook implements IXposedHookLoadPackage {
     }
 
     private void hookSystemServer(ClassLoader cl) {
-        XposedBridge.log(TAG + "Hooking system_server for PCC Sandbox bypass");
+        XposedBridge.log(TAG + "Hooking system_server (privatecompute + AMS)");
 
         String[] pccClasses = new String[] {
+            "com.android.server.privatecompute.PccSandboxManagerServiceImpl",
+            "com.android.server.privatecompute.PccSandboxManagerService",
+            "com.android.server.privatecompute.PccSandboxManagerInternal",
             "com.android.server.pcc.PccSandboxManagerServiceImpl",
             "com.android.server.pcc.PccSandboxManagerService",
             "com.android.server.pcc.PccSandboxManagerInternal",
             "com.samsung.android.server.pcc.PccSandboxManagerServiceImpl"
         };
 
+        String[] allowMethods = new String[] {
+            "validateAssociationAllowed",
+            "isAllowedPackage",
+            "isPackageAllowed",
+            "checkAllowedPackage",
+            "canStartSandboxProcess",
+            "isPccAllowed"
+        };
+
         for (String clsName : pccClasses) {
             Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
             if (cls == null) continue;
+            XposedBridge.log(TAG + "Found PCC class: " + clsName);
 
-            try {
-                XposedBridge.hookAllMethods(cls, "validateAssociationAllowed", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        for (Object arg : param.args) {
-                            if (TARGET_PKG.equals(arg)) {
-                                param.setResult(true);
-                                return;
+            for (String mName : allowMethods) {
+                try {
+                    XposedBridge.hookAllMethods(cls, mName, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            for (Object arg : param.args) {
+                                if (TARGET_PKG.equals(arg) || Integer.valueOf(30133).equals(arg)) {
+                                    param.setResult(true);
+                                    return;
+                                }
                             }
                         }
-                    }
-                });
-                XposedBridge.log(TAG + "Hooked validateAssociationAllowed in " + clsName);
-            } catch (Throwable t) {
-                XposedBridge.log(TAG + "Failed hooking validateAssociationAllowed in " + clsName + ": " + t);
+                    });
+                } catch (Throwable ignored) {}
             }
+        }
+
+        // Hook AMS / ProcessList / ActivityManagerService checks denying PCC UID start
+        String[] amClasses = new String[] {
+            "com.android.server.am.ActivityManagerService",
+            "com.android.server.am.ProcessList"
+        };
+
+        for (String amClsName : amClasses) {
+            Class<?> amCls = XposedHelpers.findClassIfExists(amClsName, cl);
+            if (amCls == null) continue;
 
             try {
-                XposedBridge.hookAllMethods(cls, "isAllowedPackage", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(amCls, "startProcessLocked", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         for (Object arg : param.args) {
-                            if (TARGET_PKG.equals(arg)) {
-                                param.setResult(true);
-                                return;
+                            if (arg instanceof String && ((String) arg).contains(TARGET_PKG)) {
+                                XposedBridge.log(TAG + "startProcessLocked for " + arg);
                             }
                         }
                     }
                 });
             } catch (Throwable ignored) {}
-        }
 
-        // Fallback: ActivityManagerService.validateAssociationAllowed
-        Class<?> ams = XposedHelpers.findClassIfExists("com.android.server.am.ActivityManagerService", cl);
-        if (ams != null) {
             try {
-                XposedBridge.hookAllMethods(ams, "validateAssociationAllowedLocked", new XC_MethodHook() {
+                XposedBridge.hookAllMethods(amCls, "validateAssociationAllowedLocked", new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         for (Object arg : param.args) {
@@ -83,7 +102,6 @@ public class MainHook implements IXposedHookLoadPackage {
                         }
                     }
                 });
-                XposedBridge.log(TAG + "Hooked AMS.validateAssociationAllowedLocked");
             } catch (Throwable ignored) {}
         }
     }
@@ -91,7 +109,6 @@ public class MainHook implements IXposedHookLoadPackage {
     private void hookSmartSuggestions(ClassLoader cl) {
         XposedBridge.log(TAG + "Hooking " + TARGET_PKG);
 
-        // 1. Prevent SecurityException / IllegalAccessException on overrideTaskTransition
         try {
             XposedBridge.hookAllMethods(ActivityOptions.class, "setOverrideTaskTransition", new XC_MethodReplacement() {
                 @Override
@@ -104,7 +121,6 @@ public class MainHook implements IXposedHookLoadPackage {
             XposedBridge.log(TAG + "setOverrideTaskTransition hook note: " + t);
         }
 
-        // 2. Keep custom cards agreement & visibility flags locked to true
         Class<?> spImpl = XposedHelpers.findClassIfExists("android.app.SharedPreferencesImpl", cl);
         if (spImpl != null) {
             try {
