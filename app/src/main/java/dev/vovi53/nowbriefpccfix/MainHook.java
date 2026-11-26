@@ -1,7 +1,7 @@
 package dev.vovi53.nowbriefpccfix;
 
 import android.app.ActivityOptions;
-import android.content.Intent;
+import java.lang.reflect.Method;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
@@ -29,36 +29,36 @@ public class MainHook implements IXposedHookLoadPackage {
         String[] pccClasses = new String[] {
             "com.android.server.privatecompute.PccSandboxManagerServiceImpl",
             "com.android.server.privatecompute.PccSandboxManagerService",
-            "com.android.server.privatecompute.PccSandboxManagerInternal",
-            "com.android.server.pcc.PccSandboxManagerServiceImpl",
-            "com.android.server.pcc.PccSandboxManagerService",
-            "com.android.server.pcc.PccSandboxManagerInternal",
-            "com.samsung.android.server.pcc.PccSandboxManagerServiceImpl"
-        };
-
-        String[] allowMethods = new String[] {
-            "validateAssociationAllowed",
-            "isAllowedPackage",
-            "isPackageAllowed",
-            "checkAllowedPackage",
-            "canStartSandboxProcess",
-            "isPccAllowed"
+            "com.android.server.privatecompute.PccSandboxManagerInternal"
         };
 
         for (String clsName : pccClasses) {
             Class<?> cls = XposedHelpers.findClassIfExists(clsName, cl);
             if (cls == null) continue;
-            XposedBridge.log(TAG + "Found PCC class: " + clsName);
+            XposedBridge.log(TAG + "Found class: " + clsName);
 
-            for (String mName : allowMethods) {
+            for (Method m : cls.getDeclaredMethods()) {
+                final String mName = m.getName();
+                final Class<?> retType = m.getReturnType();
                 try {
-                    XposedBridge.hookAllMethods(cls, mName, new XC_MethodHook() {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
+                            boolean hitTarget = false;
                             for (Object arg : param.args) {
-                                if (TARGET_PKG.equals(arg) || Integer.valueOf(30133).equals(arg)) {
+                                if (TARGET_PKG.equals(arg)) {
+                                    hitTarget = true;
+                                } else if (arg instanceof Integer) {
+                                    int v = (Integer) arg;
+                                    if (v == 30133 || v == 15030133 || v % 100000 == 30133) {
+                                        hitTarget = true;
+                                    }
+                                }
+                            }
+                            if (hitTarget) {
+                                XposedBridge.log(TAG + "PCC call: " + mName + " (ret=" + retType.getSimpleName() + ")");
+                                if (retType == boolean.class || retType == Boolean.class) {
                                     param.setResult(true);
-                                    return;
                                 }
                             }
                         }
@@ -67,42 +67,31 @@ public class MainHook implements IXposedHookLoadPackage {
             }
         }
 
-        // Hook AMS / ProcessList / ActivityManagerService checks denying PCC UID start
-        String[] amClasses = new String[] {
-            "com.android.server.am.ActivityManagerService",
-            "com.android.server.am.ProcessList"
-        };
-
-        for (String amClsName : amClasses) {
-            Class<?> amCls = XposedHelpers.findClassIfExists(amClsName, cl);
-            if (amCls == null) continue;
-
-            try {
-                XposedBridge.hookAllMethods(amCls, "startProcessLocked", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        for (Object arg : param.args) {
-                            if (arg instanceof String && ((String) arg).contains(TARGET_PKG)) {
-                                XposedBridge.log(TAG + "startProcessLocked for " + arg);
+        Class<?> ams = XposedHelpers.findClassIfExists("com.android.server.am.ActivityManagerService", cl);
+        if (ams != null) {
+            for (Method m : ams.getDeclaredMethods()) {
+                final String mName = m.getName();
+                String low = mName.toLowerCase();
+                if (low.contains("pcc") || low.contains("sandbox") || low.contains("allowed")) {
+                    final Class<?> retType = m.getReturnType();
+                    try {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                for (Object arg : param.args) {
+                                    if (TARGET_PKG.equals(arg)) {
+                                        XposedBridge.log(TAG + "AMS match: " + mName);
+                                        if (retType == boolean.class || retType == Boolean.class) {
+                                            param.setResult(true);
+                                        }
+                                        return;
+                                    }
+                                }
                             }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
-
-            try {
-                XposedBridge.hookAllMethods(amCls, "validateAssociationAllowedLocked", new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        for (Object arg : param.args) {
-                            if (TARGET_PKG.equals(arg)) {
-                                param.setResult(true);
-                                return;
-                            }
-                        }
-                    }
-                });
-            } catch (Throwable ignored) {}
+                        });
+                    } catch (Throwable ignored) {}
+                }
+            }
         }
     }
 
